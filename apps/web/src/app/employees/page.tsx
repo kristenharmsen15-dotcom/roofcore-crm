@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "../../lib/supabase";
+import Sidebar from "../../components/Sidebar";
 
 type Membership = {
   company_id: string;
@@ -234,21 +235,7 @@ async function handleInvite(event: FormEvent<HTMLFormElement>) {
 
   return (
     <main style={styles.page}>
-      <aside style={styles.sidebar}>
-        <div style={styles.brand}>ROOFCORE</div>
-        <div style={styles.brandSub}>ROOFING OPERATIONS</div>
-
-        <nav style={styles.nav}>
-          <Link href="/dashboard" style={styles.navLink}>Overview</Link>
-          <Link href="/buildings" style={styles.navLink}>Buildings</Link>
-          <Link href="/jobs" style={styles.navLink}>Jobs</Link>
-          <Link href="/employees" style={styles.activeNavLink}>Employees</Link>
-        </nav>
-
-        <div style={styles.sidebarBottom}>
-          <Link href="/dashboard" style={styles.navLink}>Back to dashboard</Link>
-        </div>
-      </aside>
+      <Sidebar />
 
       <section style={styles.content}>
         <header style={styles.header}>

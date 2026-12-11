@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { createClient } from "../../lib/supabase";
+import Sidebar from "../../components/Sidebar";
 
 type AppRow = {
   id: string;
@@ -19,9 +20,9 @@ type Membership = {
 
 const navigation = [
   { label: "Dashboard", icon: "⌂", href: "/dashboard", active: true },
-  { label: "Buildings", icon: "▦", href: "#", active: false },
-  { label: "Jobs", icon: "▤", href: "#", active: false },
-  { label: "Employees", icon: "♙", href: "#", active: false },
+  { label: "Buildings", icon: "▦", href: "/buildings", active: true },
+  { label: "Jobs", icon: "▤", href: "/jobs", active: true },
+  { label: "Employees", icon: "♙", href: "/employees", active: true },
   { label: "Time Tracking", icon: "◷", href: "#", active: false },
   { label: "Documents", icon: "▧", href: "#", active: false },
 ];
@@ -80,62 +81,7 @@ export default function DashboardPage() {
 
   return (
     <div style={styles.app}>
-      <aside style={styles.sidebar}>
-        <div style={styles.brand}>
-          <div style={styles.brandIcon}>R</div>
-          <div>
-            <div style={styles.brandName}>ROOFCORE</div>
-            <div style={styles.brandSubtitle}>ROOFING MANAGEMENT</div>
-          </div>
-        </div>
-
-        <div style={styles.navLabel}>WORKSPACE</div>
-
-        <nav style={styles.nav}>
-          {navigation.map((item) => (
-            <Link
-              key={item.label}
-              href={item.href}
-              style={{
-                ...styles.navItem,
-                ...(item.active ? styles.navActive : {}),
-                opacity: item.active ? 1 : 0.65,
-              }}
-              onClick={(event) => {
-                if (!item.active) event.preventDefault();
-              }}
-              title={item.active ? "Dashboard" : "Coming soon"}
-            >
-              <span style={styles.navIcon}>{item.icon}</span>
-              <span>{item.label}</span>
-              {!item.active && <span style={styles.soon}>Soon</span>}
-            </Link>
-          ))}
-        </nav>
-
-        <div style={styles.sidebarBottom}>
-          <div style={styles.navLabel}>ACCOUNT</div>
-          <Link href="#" style={styles.navItem} onClick={(event) => event.preventDefault()}>
-            <span style={styles.navIcon}>⚙</span>
-            Settings
-            <span style={styles.soon}>Soon</span>
-          </Link>
-
-          <div style={styles.profile}>
-            <div style={styles.avatar}>
-              {email ? email.charAt(0).toUpperCase() : "U"}
-            </div>
-            <div style={{ minWidth: 0 }}>
-              <div style={styles.profileEmail}>{email}</div>
-              <div style={styles.profileRole}>{companyRole}</div>
-            </div>
-          </div>
-
-          <button onClick={signOut} style={styles.signOut}>
-            Sign out ↗
-          </button>
-        </div>
-      </aside>
+      <Sidebar />
 
       <main style={styles.main}>
         <header style={styles.topbar}>

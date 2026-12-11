@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { createClient } from "../../../lib/supabase";
+import Sidebar from "../../../components/Sidebar";
 
 type Membership = {
   company_id: string;
@@ -227,37 +228,7 @@ export default function BuildingProfilePage() {
 
   return (
     <div style={styles.app}>
-      <aside style={styles.sidebar}>
-        <Link href="/dashboard" style={styles.brand}>
-          <div style={styles.brandIcon}>R</div>
-          <div>
-            <div style={styles.brandName}>ROOFCORE</div>
-            <div style={styles.brandSubtitle}>ROOFING MANAGEMENT</div>
-          </div>
-        </Link>
-
-        <div style={styles.navLabel}>WORKSPACE</div>
-
-        <nav style={styles.nav}>
-          <Link href="/dashboard" style={styles.navItem}>⌂ Dashboard</Link>
-          <Link href="/buildings" style={styles.navActive}>▦ Buildings</Link>
-          <div style={styles.navItem}>▤ Jobs <span style={styles.soon}>Soon</span></div>
-          <div style={styles.navItem}>♙ Employees <span style={styles.soon}>Soon</span></div>
-          <div style={styles.navItem}>◷ Time Tracking <span style={styles.soon}>Soon</span></div>
-          <div style={styles.navItem}>▧ Documents <span style={styles.soon}>Soon</span></div>
-        </nav>
-
-        <div style={styles.sidebarBottom}>
-          <div style={styles.profile}>
-            <div style={styles.avatar}>R</div>
-            <div>
-              <div style={styles.profileName}>{companyName}</div>
-              <div style={styles.profileRole}>{role}</div>
-            </div>
-          </div>
-          <Link href="/dashboard" style={styles.backLink}>← Back to dashboard</Link>
-        </div>
-      </aside>
+      <Sidebar />
 
       <main style={styles.main}>
         <header style={styles.topbar}>

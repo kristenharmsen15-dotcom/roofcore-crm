@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { createClient } from "../../lib/supabase";
+import Sidebar from "../../components/Sidebar";
 
 type Membership = {
   company_id: string;
@@ -220,43 +221,7 @@ export default function BuildingsPage() {
 
   return (
     <div style={styles.app}>
-      <aside style={styles.sidebar}>
-        <Link href="/dashboard" style={styles.brand}>
-          <div style={styles.brandIcon}>R</div>
-          <div>
-            <div style={styles.brandName}>ROOFCORE</div>
-            <div style={styles.brandSubtitle}>ROOFING MANAGEMENT</div>
-          </div>
-        </Link>
-
-        <div style={styles.navLabel}>WORKSPACE</div>
-
-        <nav style={styles.nav}>
-          <Link href="/dashboard" style={styles.navItem}>
-            <span style={styles.navIcon}>⌂</span> Dashboard
-          </Link>
-          <Link href="/buildings" style={styles.navActive}>
-            <span style={styles.navIcon}>▦</span> Buildings
-          </Link>
-          <div style={styles.navItem}><span style={styles.navIcon}>▤</span> Jobs <span style={styles.soon}>Soon</span></div>
-          <div style={styles.navItem}><span style={styles.navIcon}>♙</span> Employees <span style={styles.soon}>Soon</span></div>
-          <div style={styles.navItem}><span style={styles.navIcon}>◷</span> Time Tracking <span style={styles.soon}>Soon</span></div>
-          <div style={styles.navItem}><span style={styles.navIcon}>▧</span> Documents <span style={styles.soon}>Soon</span></div>
-        </nav>
-
-        <div style={styles.sidebarBottom}>
-          <div style={styles.profile}>
-            <div style={styles.avatar}>R</div>
-            <div>
-              <div style={styles.profileName}>{companyName}</div>
-              <div style={styles.profileRole}>
-                {activeMembership?.role ?? "Member"}
-              </div>
-            </div>
-          </div>
-          <Link href="/dashboard" style={styles.backLink}>← Back to dashboard</Link>
-        </div>
-      </aside>
+      <Sidebar />
 
       <main style={styles.main}>
         <header style={styles.topbar}>
