@@ -15,6 +15,7 @@ const navigation = [
   { label: "Dashboard", icon: "⌂", href: "/dashboard", active: true },
   { label: "Buildings", icon: "▦", href: "/buildings", active: true },
   { label: "Jobs", icon: "▤", href: "/jobs", active: true },
+  { label: "Suppliers", icon: "▣", href: "/suppliers", active: true },
   { label: "Employees", icon: "♙", href: "/employees", active: true },
   { label: "Time Tracking", icon: "◷", href: "#", active: false },
   { label: "Documents", icon: "▧", href: "#", active: false },
