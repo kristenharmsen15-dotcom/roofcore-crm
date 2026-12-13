@@ -8,7 +8,9 @@ import Sidebar from "../../components/Sidebar";
 
 type Membership = {
   company_id: string;
+  user_id: string;
   role: string;
+  profiles: { full_name: string | null } | null;
   companies: { name: string; slug: string } | null;
 };
 
@@ -32,6 +34,20 @@ type Job = {
   budget_amount: number | null;
   currency: string;
   created_at: string;
+  updated_at: string;
+};
+
+type JobAssignment = {
+  id: string;
+  job_id: string;
+  user_id: string;
+  assigned_at: string;
+};
+
+type JobTeamMember = {
+  user_id: string;
+  full_name: string;
+  role: string;
 };
 
 const statuses = [
@@ -47,7 +63,7 @@ const statuses = [
 ];
 
 const statusLabels: Record<string, string> = {
-  new: "New",
+  new: "Prospect",
   quoted: "Quoted",
   approved: "Approved",
   scheduled: "Scheduled",
@@ -78,25 +94,62 @@ function generateNextJobNumber(existingNumbers: string[]) {
   return `JOB-${String(highestNumber + 1).padStart(4, "0")}`;
 }
 
+function isWithinDays(dateValue: string, days: number) {
+  const date = new Date(dateValue);
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - days);
+  return date >= cutoff;
+}
+
+function isOlderThanDays(dateValue: string, days: number) {
+  const date = new Date(dateValue);
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - days);
+  return date < cutoff;
+}
+
+function formatDate(dateValue: string | null) {
+  if (!dateValue) return "Not available";
+
+  return new Date(dateValue).toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+function formatRole(role: string) {
+  return role.replace(/_/g, " ").replace(/\b\w/g, (letter) =>
+    letter.toUpperCase()
+  );
+}
+
 export default function JobsPage() {
   const supabase = useMemo(() => createClient(), []);
 
   const [memberships, setMemberships] = useState<Membership[]>([]);
+  const [workspaces, setWorkspaces] = useState<Membership[]>([]);
   const [companyId, setCompanyId] = useState("");
   const [buildings, setBuildings] = useState<Building[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [jobAssignments, setJobAssignments] = useState<JobAssignment[]>([]);
   const [form, setForm] = useState(emptyForm);
+
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [ageFilter, setAgeFilter] = useState("all");
+  const [assignedToFilter, setAssignedToFilter] = useState("all");
+  const [lastTouchedFilter, setLastTouchedFilter] = useState("all");
+
   const [showForm, setShowForm] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  const activeMembership = memberships.find(
-    (membership) => membership.company_id === companyId
-  );
+const activeMembership = workspaces.find(
+  (membership) => membership.company_id === companyId
+);
 
   const companyName =
     activeMembership?.companies?.name ?? "Your company";
@@ -105,43 +158,99 @@ export default function JobsPage() {
     (building) => building.id === form.building_id
   );
 
-  useEffect(() => {
-    async function loadMemberships() {
-      const {
-        data: { user },
-        error: authError,
-      } = await supabase.auth.getUser();
+  const employees = useMemo<JobTeamMember[]>(() => {
+    return memberships
+      .filter((membership) => membership.company_id === companyId)
+      .map((membership) => ({
+        user_id: membership.user_id,
+        full_name:
+          membership.profiles?.full_name?.trim() || "Unnamed employee",
+        role: membership.role,
+      }))
+      .sort((a, b) => a.full_name.localeCompare(b.full_name));
+  }, [memberships, companyId]);
 
-      if (authError || !user) {
-        window.location.href = "/auth";
-        return;
+  const employeeByUserId = useMemo(() => {
+    return new Map(
+      employees.map((employee) => [employee.user_id, employee])
+    );
+  }, [employees]);
+
+  const assignmentsByJob = useMemo(() => {
+    const result = new Map<string, JobTeamMember[]>();
+
+    for (const assignment of jobAssignments) {
+      const employee = employeeByUserId.get(assignment.user_id);
+      if (!employee) continue;
+
+      const current = result.get(assignment.job_id) ?? [];
+
+      if (!current.some((person) => person.user_id === employee.user_id)) {
+        current.push(employee);
       }
 
-      const { data, error: membershipError } = await supabase
-        .from("company_memberships")
-        .select("company_id,role,companies(name,slug)")
-        .eq("user_id", user.id)
-        .eq("active", true);
-
-      if (membershipError) {
-        setError(membershipError.message);
-        setLoading(false);
-        return;
-      }
-
-      const rows = (data ?? []) as unknown as Membership[];
-      setMemberships(rows);
-
-      if (rows.length > 0) {
-        setCompanyId(rows[0].company_id);
-      } else {
-        setError("You do not have an active company workspace.");
-        setLoading(false);
-      }
+      result.set(assignment.job_id, current);
     }
 
-    void loadMemberships();
-  }, [supabase]);
+    return result;
+  }, [jobAssignments, employeeByUserId]);
+
+  useEffect(() => {
+  async function loadMemberships() {
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      window.location.href = "/auth";
+      return;
+    }
+
+    // First, load the companies this user belongs to.
+    const { data: workspaceData, error: workspaceError } = await supabase
+      .from("company_memberships")
+      .select("company_id,user_id,role,profiles(full_name),companies(name,slug)")
+      .eq("user_id", user.id)
+      .eq("active", true);
+
+    if (workspaceError) {
+      setError(workspaceError.message);
+      setLoading(false);
+      return;
+    }
+
+    const workspaceRows = (workspaceData ?? []) as unknown as Membership[];
+
+    if (workspaceRows.length === 0) {
+      setError("You do not have an active company workspace.");
+      setLoading(false);
+      return;
+    }
+
+    setWorkspaces(workspaceRows);
+    setCompanyId(workspaceRows[0].company_id);
+
+    // Now load every active employee belonging to those companies.
+    const companyIds = workspaceRows.map((workspace) => workspace.company_id);
+
+    const { data: employeeData, error: employeeError } = await supabase
+      .from("company_memberships")
+      .select("company_id,user_id,role,profiles(full_name),companies(name,slug)")
+      .in("company_id", companyIds)
+      .eq("active", true);
+
+    if (employeeError) {
+      setError(`Could not load company employees: ${employeeError.message}`);
+      setLoading(false);
+      return;
+    }
+
+    setMemberships((employeeData ?? []) as unknown as Membership[]);
+  }
+
+  void loadMemberships();
+}, [supabase]);
 
   useEffect(() => {
     async function loadWorkspace() {
@@ -149,22 +258,29 @@ export default function JobsPage() {
 
       setLoading(true);
       setError("");
+      setJobAssignments([]);
 
-      const [buildingResult, jobResult] = await Promise.all([
-        supabase
-          .from("buildings")
-          .select("id,building_ref,name,currency")
-          .eq("company_id", companyId)
-          .order("name", { ascending: true }),
+      const [buildingResult, jobResult, assignmentResult] =
+        await Promise.all([
+          supabase
+            .from("buildings")
+            .select("id,building_ref,name,currency")
+            .eq("company_id", companyId)
+            .order("name", { ascending: true }),
 
-        supabase
-          .from("jobs")
-          .select(
-            "id,company_id,building_id,job_number,title,description,status,scheduled_start,scheduled_end,budget_amount,currency,created_at"
-          )
-          .eq("company_id", companyId)
-          .order("created_at", { ascending: false }),
-      ]);
+          supabase
+            .from("jobs")
+            .select(
+              "id,company_id,building_id,job_number,title,description,status,scheduled_start,scheduled_end,budget_amount,currency,created_at,updated_at"
+            )
+            .eq("company_id", companyId)
+            .order("created_at", { ascending: false }),
+
+          supabase
+            .from("job_assignments")
+            .select("id,job_id,user_id,assigned_at")
+            .eq("company_id", companyId),
+        ]);
 
       if (buildingResult.error) {
         setError(buildingResult.error.message);
@@ -190,6 +306,17 @@ export default function JobsPage() {
             buildingResult.data?.[0]?.id ||
             "",
         }));
+      }
+
+      if (assignmentResult.error) {
+        setError((current) =>
+          current ||
+          `Could not load job assignments: ${assignmentResult.error.message}`
+        );
+      } else {
+        setJobAssignments(
+          (assignmentResult.data ?? []) as JobAssignment[]
+        );
       }
 
       setLoading(false);
@@ -265,7 +392,7 @@ export default function JobsPage() {
     const { data: jobData, error: jobLoadError } = await supabase
       .from("jobs")
       .select(
-        "id,company_id,building_id,job_number,title,description,status,scheduled_start,scheduled_end,budget_amount,currency,created_at"
+        "id,company_id,building_id,job_number,title,description,status,scheduled_start,scheduled_end,budget_amount,currency,created_at,updated_at"
       )
       .eq("company_id", companyId)
       .order("created_at", { ascending: false });
@@ -297,6 +424,8 @@ export default function JobsPage() {
       (item) => item.id === job.building_id
     );
 
+    const assignedEmployees = assignmentsByJob.get(job.id) ?? [];
+
     const searchable = [
       job.job_number,
       job.title,
@@ -304,16 +433,78 @@ export default function JobsPage() {
       building?.name ?? "",
       building?.building_ref ?? "",
       statusLabels[job.status] ?? job.status,
+      ...assignedEmployees.map((employee) => employee.full_name),
+      ...assignedEmployees.map((employee) => employee.role),
     ]
       .join(" ")
       .toLowerCase();
 
     const matchesSearch = searchable.includes(search.toLowerCase());
+
     const matchesStatus =
       statusFilter === "all" || job.status === statusFilter;
 
-    return matchesSearch && matchesStatus;
+    let matchesAge = true;
+
+    if (ageFilter === "under_30") {
+      matchesAge = isWithinDays(job.created_at, 30);
+    } else if (ageFilter === "30_90") {
+      matchesAge =
+        isOlderThanDays(job.created_at, 30) &&
+        isWithinDays(job.created_at, 90);
+    } else if (ageFilter === "3_6_months") {
+      matchesAge =
+        isOlderThanDays(job.created_at, 90) &&
+        isWithinDays(job.created_at, 183);
+    } else if (ageFilter === "6_12_months") {
+      matchesAge =
+        isOlderThanDays(job.created_at, 183) &&
+        isWithinDays(job.created_at, 365);
+    } else if (ageFilter === "over_1_year") {
+      matchesAge = isOlderThanDays(job.created_at, 365);
+    }
+
+    const matchesAssignedTo =
+      assignedToFilter === "all" ||
+      assignedEmployees.some(
+        (employee) => employee.user_id === assignedToFilter
+      );
+
+    let matchesLastTouched = true;
+
+    if (lastTouchedFilter === "7") {
+      matchesLastTouched = isWithinDays(job.updated_at, 7);
+    } else if (lastTouchedFilter === "30") {
+      matchesLastTouched = isWithinDays(job.updated_at, 30);
+    } else if (lastTouchedFilter === "90") {
+      matchesLastTouched = isWithinDays(job.updated_at, 90);
+    } else if (lastTouchedFilter === "365") {
+      matchesLastTouched = isWithinDays(job.updated_at, 365);
+    }
+
+    return (
+      matchesSearch &&
+      matchesStatus &&
+      matchesAge &&
+      matchesAssignedTo &&
+      matchesLastTouched
+    );
   });
+
+  const hasActiveFilters =
+    search.trim() !== "" ||
+    statusFilter !== "all" ||
+    ageFilter !== "all" ||
+    assignedToFilter !== "all" ||
+    lastTouchedFilter !== "all";
+
+  function clearFilters() {
+    setSearch("");
+    setStatusFilter("all");
+    setAgeFilter("all");
+    setAssignedToFilter("all");
+    setLastTouchedFilter("all");
+  }
 
   function formatMoney(amount: number | null, currency: string) {
     if (amount == null) return "Not specified";
@@ -363,7 +554,7 @@ export default function JobsPage() {
             </button>
           </div>
 
-          {memberships.length > 1 && (
+          {workspaces.length > 1 && (
             <div style={styles.panel}>
               <label style={styles.label}>Company workspace</label>
               <select
@@ -371,10 +562,11 @@ export default function JobsPage() {
                 onChange={(event) => {
                   setCompanyId(event.target.value);
                   setForm(emptyForm);
+                  clearFilters();
                 }}
                 style={styles.input}
               >
-                {memberships.map((membership) => (
+                {workspaces.map((membership) => (
                   <option
                     key={membership.company_id}
                     value={membership.company_id}
@@ -572,7 +764,8 @@ export default function JobsPage() {
               <div>
                 <h2 style={styles.panelTitle}>Job directory</h2>
                 <p style={styles.panelSubtitle}>
-                  {jobs.length} job{jobs.length === 1 ? "" : "s"} in this workspace
+                  Showing {filteredJobs.length} of {jobs.length} job
+                  {jobs.length === 1 ? "" : "s"} in this workspace
                 </p>
               </div>
             </div>
@@ -581,7 +774,7 @@ export default function JobsPage() {
               <input
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search jobs..."
+                placeholder="Search jobs, buildings or employees..."
                 style={styles.search}
               />
 
@@ -597,6 +790,58 @@ export default function JobsPage() {
                   </option>
                 ))}
               </select>
+
+              <select
+                value={ageFilter}
+                onChange={(event) => setAgeFilter(event.target.value)}
+                style={styles.filterSelect}
+              >
+                <option value="all">All job ages</option>
+                <option value="under_30">Under 30 days</option>
+                <option value="30_90">30–90 days</option>
+                <option value="3_6_months">3–6 months</option>
+                <option value="6_12_months">6–12 months</option>
+                <option value="over_1_year">Over 1 year</option>
+              </select>
+
+              <select
+                value={assignedToFilter}
+                onChange={(event) =>
+                  setAssignedToFilter(event.target.value)
+                }
+                style={styles.filterSelect}
+              >
+                <option value="all">All employees</option>
+                {employees.map((employee) => (
+                  <option key={employee.user_id} value={employee.user_id}>
+                    {employee.full_name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={lastTouchedFilter}
+                onChange={(event) =>
+                  setLastTouchedFilter(event.target.value)
+                }
+                style={styles.filterSelect}
+              >
+                <option value="all">Any last touched</option>
+                <option value="7">Touched within 7 days</option>
+                <option value="30">Touched within 30 days</option>
+                <option value="90">Touched within 90 days</option>
+                <option value="365">Touched within 1 year</option>
+              </select>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  style={styles.clearButton}
+                  onClick={clearFilters}
+                >
+                  Clear filters
+                </button>
+              )}
             </div>
 
             {loading ? (
@@ -604,13 +849,23 @@ export default function JobsPage() {
             ) : filteredJobs.length === 0 ? (
               <div style={styles.empty}>
                 <div style={styles.emptyIcon}>▤</div>
-                <h3>{search || statusFilter !== "all" ? "No matching jobs" : "No jobs yet"}</h3>
+                <h3>
+                  {hasActiveFilters ? "No matching jobs" : "No jobs yet"}
+                </h3>
                 <p>
-                  {search || statusFilter !== "all"
-                    ? "Try changing your search or status filter."
+                  {hasActiveFilters
+                    ? "Try changing your search or filters."
                     : "Create your first job and link it to a building."}
                 </p>
-                {!search && statusFilter === "all" && (
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    style={styles.cancelButton}
+                    onClick={clearFilters}
+                  >
+                    Clear filters
+                  </button>
+                ) : (
                   <button
                     style={styles.primaryButton}
                     onClick={() => setShowForm(true)}
@@ -626,41 +881,75 @@ export default function JobsPage() {
                     (item) => item.id === job.building_id
                   );
 
+                  const assignedEmployees =
+                    assignmentsByJob.get(job.id) ?? [];
+
                   return (
                     <Link
-  key={job.id}
-  href={`/jobs/${job.id}`}
-  style={{
-    ...styles.jobCard,
-    textDecoration: "none",
-    color: "inherit",
-    cursor: "pointer",
-  }}
->
-  <div style={styles.jobIcon}>▤</div>
+                      key={job.id}
+                      href={`/jobs/${job.id}`}
+                      style={{
+                        ...styles.jobCard,
+                        textDecoration: "none",
+                        color: "inherit",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <div style={styles.jobIcon}>▤</div>
 
-  <div style={styles.jobInfo}>
-    <div style={styles.jobTitle}>{job.title}</div>
-    <div style={styles.jobNumber}>{job.job_number}</div>
-    <div style={styles.jobBuilding}>
-      {building
-        ? `${building.building_ref} — ${building.name}`
-        : "Building"}
-    </div>
-  </div>
+                      <div style={styles.jobInfo}>
+                        <div style={styles.jobTitle}>{job.title}</div>
+                        <div style={styles.jobNumber}>{job.job_number}</div>
+                        <div style={styles.jobBuilding}>
+                          {building
+                            ? `${building.building_ref} — ${building.name}`
+                            : "Building"}
+                        </div>
 
-  <div style={styles.jobMeta}>
-    <span style={styles.statusBadge}>
-      {statusLabels[job.status] ?? job.status}
-    </span>
-    <div style={styles.jobBudget}>
-      {formatMoney(job.budget_amount, job.currency)}
-    </div>
-    <div style={styles.jobCurrency}>
-      Currency: {job.currency}
-    </div>
-  </div>
-</Link>
+                        <div style={styles.assignedSection}>
+                          <span style={styles.assignedLabel}>
+                            Assigned to:
+                          </span>
+                          {assignedEmployees.length > 0 ? (
+                            <div style={styles.assignedNames}>
+                              {assignedEmployees.map((employee) => (
+                                <span
+                                  key={employee.user_id}
+                                  style={styles.employeeTag}
+                                >
+                                  {employee.full_name}
+                                  <span style={styles.employeeRole}>
+                                    {formatRole(employee.role)}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span style={styles.unassigned}>
+                              No employees assigned
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div style={styles.jobMeta}>
+                        <span style={styles.statusBadge}>
+                          {statusLabels[job.status] ?? job.status}
+                        </span>
+                        <div style={styles.jobBudget}>
+                          {formatMoney(job.budget_amount, job.currency)}
+                        </div>
+                        <div style={styles.jobCurrency}>
+                          Currency: {job.currency}
+                        </div>
+                        <div style={styles.jobDate}>
+                          Created: {formatDate(job.created_at)}
+                        </div>
+                        <div style={styles.jobDate}>
+                          Last touched: {formatDate(job.updated_at)}
+                        </div>
+                      </div>
+                    </Link>
                   );
                 })}
               </div>
@@ -683,114 +972,6 @@ const styles: Record<string, React.CSSProperties> = {
     background: "#f4f6f9",
     color: "#182b40",
     fontFamily: "Inter, system-ui, sans-serif",
-  },
-  sidebar: {
-    width: 250,
-    flexShrink: 0,
-    background: "#172b43",
-    color: "#fff",
-    minHeight: "100vh",
-    padding: "25px 16px",
-    display: "flex",
-    flexDirection: "column",
-    boxSizing: "border-box",
-  },
-  brand: {
-    display: "flex",
-    alignItems: "center",
-    gap: 12,
-    padding: "0 9px 35px",
-    color: "white",
-    textDecoration: "none",
-  },
-  brandIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 10,
-    background: "#23845d",
-    display: "grid",
-    placeItems: "center",
-    fontSize: 22,
-    fontWeight: 800,
-  },
-  brandName: { fontWeight: 800, fontSize: 17, letterSpacing: 1.5 },
-  brandSubtitle: {
-    fontSize: 9,
-    color: "#a9b8c8",
-    letterSpacing: 1.2,
-    marginTop: 3,
-  },
-  navLabel: {
-    fontSize: 10,
-    letterSpacing: 1.5,
-    color: "#91a4b9",
-    padding: "0 12px",
-    marginBottom: 10,
-    fontWeight: 700,
-  },
-  nav: { display: "grid", gap: 5 },
-  navItem: {
-    color: "#d9e3ed",
-    textDecoration: "none",
-    display: "flex",
-    alignItems: "center",
-    gap: 12,
-    padding: "12px 13px",
-    borderRadius: 8,
-    fontSize: 13,
-  },
-  navActive: {
-    background: "#29425e",
-    color: "#fff",
-    fontWeight: 700,
-    textDecoration: "none",
-    display: "flex",
-    alignItems: "center",
-    gap: 12,
-    padding: "12px 13px",
-    borderRadius: 8,
-    fontSize: 13,
-  },
-  navIcon: { width: 19, textAlign: "center", fontSize: 17 },
-  soon: {
-    marginLeft: "auto",
-    fontSize: 9,
-    color: "#9eafc1",
-    border: "1px solid #53687e",
-    padding: "2px 5px",
-    borderRadius: 4,
-  },
-  sidebarBottom: { marginTop: "auto" },
-  profile: {
-    display: "flex",
-    alignItems: "center",
-    gap: 10,
-    borderTop: "1px solid #3a5068",
-    marginTop: 24,
-    padding: "20px 5px 12px",
-  },
-  avatar: {
-    width: 34,
-    height: 34,
-    borderRadius: "50%",
-    background: "#23845d",
-    display: "grid",
-    placeItems: "center",
-    fontWeight: 700,
-  },
-  profileName: { fontSize: 11, fontWeight: 700 },
-  profileRole: {
-    fontSize: 10,
-    color: "#a9b8c8",
-    marginTop: 3,
-    textTransform: "capitalize",
-  },
-  backLink: {
-    color: "#b9c8d7",
-    fontSize: 11,
-    textDecoration: "none",
-    display: "block",
-    padding: "12px 5px",
   },
   main: { flex: 1, minWidth: 0 },
   topbar: {
@@ -931,7 +1112,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   search: {
     flex: 1,
-    minWidth: 180,
+    minWidth: 220,
     padding: "10px 12px",
     border: "1px solid #dce3e9",
     borderRadius: 7,
@@ -943,6 +1124,16 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: 7,
     fontSize: 12,
     background: "#fff",
+    minWidth: 145,
+  },
+  clearButton: {
+    padding: "10px 12px",
+    border: "1px solid #dce3e9",
+    borderRadius: 7,
+    fontSize: 12,
+    background: "#f4f6f9",
+    color: "#536477",
+    cursor: "pointer",
   },
   jobList: { display: "grid" },
   jobCard: {
@@ -967,6 +1158,44 @@ const styles: Record<string, React.CSSProperties> = {
   jobTitle: { fontSize: 13, fontWeight: 700 },
   jobNumber: { fontSize: 10, color: "#23845d", marginTop: 3 },
   jobBuilding: { fontSize: 11, color: "#8190a0", marginTop: 5 },
+  assignedSection: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 9,
+  },
+  assignedLabel: {
+    fontSize: 10,
+    color: "#536477",
+    fontWeight: 700,
+  },
+  assignedNames: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: 5,
+  },
+  employeeTag: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 5,
+    background: "#eef5f1",
+    color: "#176b4d",
+    borderRadius: 5,
+    padding: "4px 7px",
+    fontSize: 10,
+    fontWeight: 700,
+  },
+  employeeRole: {
+    color: "#708477",
+    fontSize: 9,
+    fontWeight: 500,
+  },
+  unassigned: {
+    color: "#9aa6b2",
+    fontSize: 10,
+    fontStyle: "italic",
+  },
   jobMeta: { textAlign: "right", fontSize: 11, color: "#536477" },
   statusBadge: {
     display: "inline-block",
@@ -979,6 +1208,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   jobBudget: { marginTop: 7, fontWeight: 700 },
   jobCurrency: { color: "#8190a0", marginTop: 3, fontSize: 10 },
+  jobDate: { color: "#8190a0", marginTop: 4, fontSize: 10 },
   empty: { textAlign: "center", padding: "35px 10px", color: "#536477" },
   emptyIcon: { fontSize: 30, color: "#23845d" },
   inlineLink: { color: "#176b4d", fontSize: 12, fontWeight: 700 },

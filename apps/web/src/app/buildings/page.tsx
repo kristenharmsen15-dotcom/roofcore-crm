@@ -7,8 +7,11 @@ import { createClient } from "../../lib/supabase";
 import Sidebar from "../../components/Sidebar";
 
 type Membership = {
+  id: string;
   company_id: string;
+  user_id: string;
   role: string;
+  profiles: { full_name: string | null } | null;
   companies: { name: string; slug: string } | null;
 };
 
@@ -23,7 +26,18 @@ type Building = {
   roof_area_m2: number | null;
   roof_details: Record<string, string>;
   site_instructions: string | null;
+  status: string;
   created_at: string;
+  updated_at: string;
+};
+
+type BuildingAssignment = {
+  id: string;
+  building_id: string;
+  membership_id: string;
+  assignment_role: string;
+  start_date: string | null;
+  end_date: string | null;
 };
 
 const emptyForm = {
@@ -42,14 +56,55 @@ const emptyForm = {
   site_instructions: "",
 };
 
+const statusLabels: Record<string, string> = {
+  prospect: "Prospect",
+  active: "Active",
+  on_hold: "On Hold",
+  completed: "Completed",
+  closed: "Closed",
+};
+
+const roleLabels: Record<string, string> = {
+  supervisor: "Supervisor",
+  assistant_supervisor: "Assistant Supervisor",
+  project_manager: "Project Manager",
+  sales_representative: "Sales Representative",
+  worker: "Worker",
+  technician: "Technician",
+  other: "Other",
+};
+
+function getAgeDays(date: string) {
+  return Math.max(
+    0,
+    Math.floor(
+      (Date.now() - new Date(date).getTime()) / (1000 * 60 * 60 * 24)
+    )
+  );
+}
+
+function getEmployeeName(membership: Membership) {
+  return (
+    membership.profiles?.full_name?.trim() ||
+    `Employee ${membership.id.slice(0, 8)}`
+  );
+}
+
 export default function BuildingsPage() {
   const supabase = useMemo(() => createClient(), []);
 
   const [memberships, setMemberships] = useState<Membership[]>([]);
   const [companyId, setCompanyId] = useState("");
   const [buildings, setBuildings] = useState<Building[]>([]);
+  const [assignments, setAssignments] = useState<BuildingAssignment[]>([]);
   const [form, setForm] = useState(emptyForm);
+
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [ageFilter, setAgeFilter] = useState("all");
+  const [assignedFilter, setAssignedFilter] = useState("all");
+  const [touchedFilter, setTouchedFilter] = useState("all");
+
   const [showForm, setShowForm] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -77,7 +132,9 @@ export default function BuildingsPage() {
 
       const { data, error: membershipError } = await supabase
         .from("company_memberships")
-        .select("company_id,role,companies(name,slug)")
+        .select(
+          "id,company_id,user_id,role,profiles(full_name),companies(name,slug)"
+        )
         .eq("user_id", user.id)
         .eq("active", true);
 
@@ -108,19 +165,41 @@ export default function BuildingsPage() {
       setLoading(true);
       setError("");
 
-      const { data, error: buildingError } = await supabase
-        .from("buildings")
-        .select(
-          "id,company_id,currency,building_ref,name,address,roof_type,roof_area_m2,roof_details,site_instructions,created_at"
-        )
-        .eq("company_id", companyId)
-        .order("name", { ascending: true });
+      const [buildingResult, assignmentResult] = await Promise.all([
+        supabase
+          .from("buildings")
+          .select(
+            "id,company_id,currency,building_ref,name,address,roof_type,roof_area_m2,roof_details,site_instructions,status,created_at,updated_at"
+          )
+          .eq("company_id", companyId)
+          .order("name", { ascending: true }),
 
-      if (buildingError) {
-        setError(buildingError.message);
+        supabase
+          .from("building_assignments")
+          .select(
+            "id,building_id,membership_id,assignment_role,start_date,end_date"
+          )
+          .eq("company_id", companyId),
+      ]);
+
+      if (buildingResult.error) {
+        setError(buildingResult.error.message);
         setBuildings([]);
       } else {
-        setBuildings((data ?? []) as Building[]);
+        setBuildings((buildingResult.data ?? []) as Building[]);
+      }
+
+      if (assignmentResult.error) {
+        setError(
+          (current) =>
+            current ||
+            `Could not load Building Team assignments: ${assignmentResult.error.message}`
+        );
+        setAssignments([]);
+      } else {
+        setAssignments(
+          (assignmentResult.data ?? []) as BuildingAssignment[]
+        );
       }
 
       setLoading(false);
@@ -160,8 +239,8 @@ export default function BuildingsPage() {
       .from("buildings")
       .insert({
         company_id: companyId,
-  	currency: form.currency,
-  	building_ref: form.building_ref.trim(),
+        currency: form.currency,
+        building_ref: form.building_ref.trim(),
         name: form.name.trim(),
         address,
         roof_type: form.roof_type || null,
@@ -187,20 +266,62 @@ export default function BuildingsPage() {
     setShowForm(false);
     setMessage("Building successfully added.");
 
-    const { data } = await supabase
+    const { data, error: refreshError } = await supabase
       .from("buildings")
       .select(
-        "id,company_id,currency,building_ref,name,address,roof_type,roof_area_m2,roof_details,site_instructions,created_at"
+        "id,company_id,currency,building_ref,name,address,roof_type,roof_area_m2,roof_details,site_instructions,status,created_at,updated_at"
       )
       .eq("company_id", companyId)
       .order("name", { ascending: true });
 
-    setBuildings((data ?? []) as Building[]);
+    if (refreshError) {
+      setError(refreshError.message);
+    } else {
+      setBuildings((data ?? []) as Building[]);
+    }
+
     setSaving(false);
+  }
+
+  function updateField(field: keyof typeof emptyForm, value: string) {
+    setForm((current) => ({ ...current, [field]: value }));
+  }
+
+  function getBuildingAssignments(buildingId: string) {
+    return assignments.filter(
+      (assignment) => assignment.building_id === buildingId
+    );
+  }
+
+  function getAssignedEmployees(buildingId: string) {
+    return getBuildingAssignments(buildingId)
+      .map((assignment) => {
+        const membership = memberships.find(
+          (item) => item.id === assignment.membership_id
+        );
+
+        if (!membership) return null;
+
+        return {
+          id: assignment.id,
+          name: getEmployeeName(membership),
+          role: assignment.assignment_role,
+        };
+      })
+      .filter(
+        (
+          employee
+        ): employee is {
+          id: string;
+          name: string;
+          role: string;
+        } => employee !== null
+      );
   }
 
   const filteredBuildings = buildings.filter((building) => {
     const address = building.address ?? {};
+
     const searchable = [
       building.name,
       building.building_ref,
@@ -208,15 +329,68 @@ export default function BuildingsPage() {
       address.city,
       address.postal_code,
       building.roof_type,
+      ...getAssignedEmployees(building.id).map((employee) => employee.name),
     ]
       .join(" ")
       .toLowerCase();
 
-    return searchable.includes(search.toLowerCase());
+    if (!searchable.includes(search.toLowerCase())) {
+      return false;
+    }
+
+    if (
+      statusFilter !== "all" &&
+      building.status !== statusFilter
+    ) {
+      return false;
+    }
+
+    const ageDays = getAgeDays(building.created_at);
+
+    if (ageFilter === "30" && ageDays > 30) return false;
+    if (ageFilter === "30-90" && (ageDays <= 30 || ageDays > 90)) {
+      return false;
+    }
+    if (ageFilter === "90-180" && (ageDays <= 90 || ageDays > 180)) {
+      return false;
+    }
+    if (ageFilter === "180-365" && (ageDays <= 180 || ageDays > 365)) {
+      return false;
+    }
+    if (ageFilter === "365+" && ageDays <= 365) return false;
+
+    if (
+      assignedFilter !== "all" &&
+      !getBuildingAssignments(building.id).some(
+        (assignment) => assignment.membership_id === assignedFilter
+      )
+    ) {
+      return false;
+    }
+
+    const touchedDays = getAgeDays(building.updated_at);
+
+    if (touchedFilter === "7" && touchedDays > 7) return false;
+    if (touchedFilter === "30" && touchedDays > 30) return false;
+    if (touchedFilter === "90" && touchedDays > 90) return false;
+    if (touchedFilter === "365" && touchedDays > 365) return false;
+
+    return true;
   });
 
-  function updateField(field: keyof typeof emptyForm, value: string) {
-    setForm((current) => ({ ...current, [field]: value }));
+  const hasActiveFilters =
+    statusFilter !== "all" ||
+    ageFilter !== "all" ||
+    assignedFilter !== "all" ||
+    touchedFilter !== "all" ||
+    search.trim() !== "";
+
+  function clearFilters() {
+    setSearch("");
+    setStatusFilter("all");
+    setAgeFilter("all");
+    setAssignedFilter("all");
+    setTouchedFilter("all");
   }
 
   return (
@@ -263,7 +437,10 @@ export default function BuildingsPage() {
                 style={styles.input}
               >
                 {memberships.map((membership) => (
-                  <option key={membership.company_id} value={membership.company_id}>
+                  <option
+                    key={membership.company_id}
+                    value={membership.company_id}
+                  >
                     {membership.companies?.name ?? "Company"}
                   </option>
                 ))}
@@ -288,7 +465,9 @@ export default function BuildingsPage() {
                     <input
                       required
                       value={form.building_ref}
-                      onChange={(e) => updateField("building_ref", e.target.value)}
+                      onChange={(e) =>
+                        updateField("building_ref", e.target.value)
+                      }
                       placeholder="e.g. BLD-001"
                       style={styles.input}
                     />
@@ -304,19 +483,20 @@ export default function BuildingsPage() {
                     />
                   </div>
                 </div>
-		  <div>
-  		    <label style={styles.label}>Building currency *</label>
- 		    <select
-   		      required
-    		      value={form.currency}
-   		      onChange={(e) => updateField("currency", e.target.value)}
-    		      style={styles.input}
- 		     >
-   		 <option value="USD">USD ($) - US Dollar</option>
-   		 <option value="EUR">EUR (€) - Euro</option>
-   		 <option value="GBP">GBP (£) - British Pound</option>
- 		 </select>
-		</div>
+
+                <div style={styles.currencyField}>
+                  <label style={styles.label}>Building currency *</label>
+                  <select
+                    required
+                    value={form.currency}
+                    onChange={(e) => updateField("currency", e.target.value)}
+                    style={styles.input}
+                  >
+                    <option value="USD">USD ($) - US Dollar</option>
+                    <option value="EUR">EUR (€) - Euro</option>
+                    <option value="GBP">GBP (£) - British Pound</option>
+                  </select>
+                </div>
 
                 <h3 style={styles.sectionTitle}>Building address</h3>
                 <div style={styles.formGrid}>
@@ -325,7 +505,9 @@ export default function BuildingsPage() {
                     <input
                       required
                       value={form.address_line_1}
-                      onChange={(e) => updateField("address_line_1", e.target.value)}
+                      onChange={(e) =>
+                        updateField("address_line_1", e.target.value)
+                      }
                       placeholder="Street and house number"
                       style={styles.input}
                     />
@@ -334,7 +516,9 @@ export default function BuildingsPage() {
                     <label style={styles.label}>Address line 2</label>
                     <input
                       value={form.address_line_2}
-                      onChange={(e) => updateField("address_line_2", e.target.value)}
+                      onChange={(e) =>
+                        updateField("address_line_2", e.target.value)
+                      }
                       placeholder="Building, unit or additional address"
                       style={styles.input}
                     />
@@ -353,7 +537,9 @@ export default function BuildingsPage() {
                     <input
                       required
                       value={form.postal_code}
-                      onChange={(e) => updateField("postal_code", e.target.value)}
+                      onChange={(e) =>
+                        updateField("postal_code", e.target.value)
+                      }
                       style={styles.input}
                     />
                   </div>
@@ -393,7 +579,9 @@ export default function BuildingsPage() {
                       min="0"
                       step="0.01"
                       value={form.roof_area_m2}
-                      onChange={(e) => updateField("roof_area_m2", e.target.value)}
+                      onChange={(e) =>
+                        updateField("roof_area_m2", e.target.value)
+                      }
                       placeholder="e.g. 1250"
                       style={styles.input}
                     />
@@ -402,16 +590,22 @@ export default function BuildingsPage() {
                     <label style={styles.label}>Roof material</label>
                     <input
                       value={form.roof_material}
-                      onChange={(e) => updateField("roof_material", e.target.value)}
+                      onChange={(e) =>
+                        updateField("roof_material", e.target.value)
+                      }
                       placeholder="e.g. EPDM, PVC, tiles, bitumen"
                       style={styles.input}
                     />
                   </div>
                   <div style={styles.fullWidth}>
-                    <label style={styles.label}>Additional roof details</label>
+                    <label style={styles.label}>
+                      Additional roof details
+                    </label>
                     <textarea
                       value={form.roof_details}
-                      onChange={(e) => updateField("roof_details", e.target.value)}
+                      onChange={(e) =>
+                        updateField("roof_details", e.target.value)
+                      }
                       placeholder="Describe the roof construction, condition or other details..."
                       style={styles.textarea}
                     />
@@ -419,10 +613,14 @@ export default function BuildingsPage() {
                 </div>
 
                 <h3 style={styles.sectionTitle}>Site instructions</h3>
-                <label style={styles.label}>Access and safety information</label>
+                <label style={styles.label}>
+                  Access and safety information
+                </label>
                 <textarea
                   value={form.site_instructions}
-                  onChange={(e) => updateField("site_instructions", e.target.value)}
+                  onChange={(e) =>
+                    updateField("site_instructions", e.target.value)
+                  }
                   placeholder="Access codes, parking, safety requirements, contact instructions..."
                   style={styles.textarea}
                 />
@@ -452,34 +650,125 @@ export default function BuildingsPage() {
               <div>
                 <h2 style={styles.panelTitle}>Building directory</h2>
                 <p style={styles.panelSubtitle}>
-                  {buildings.length} building{buildings.length === 1 ? "" : "s"} in this workspace
+                  Showing {filteredBuildings.length} of {buildings.length}{" "}
+                  building{buildings.length === 1 ? "" : "s"} in this workspace
                 </p>
               </div>
+
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search buildings..."
+                placeholder="Search buildings or employees..."
                 style={styles.search}
               />
             </div>
+
+            <div style={styles.filterGrid}>
+              <div>
+                <label style={styles.label}>Status</label>
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  style={styles.input}
+                >
+                  <option value="all">All statuses</option>
+                  <option value="prospect">Prospect</option>
+                  <option value="active">Active</option>
+                  <option value="on_hold">On Hold</option>
+                  <option value="completed">Completed</option>
+                  <option value="closed">Closed</option>
+                </select>
+              </div>
+
+              <div>
+                <label style={styles.label}>Building age</label>
+                <select
+                  value={ageFilter}
+                  onChange={(e) => setAgeFilter(e.target.value)}
+                  style={styles.input}
+                >
+                  <option value="all">Any age</option>
+                  <option value="30">Less than 30 days</option>
+                  <option value="30-90">30–90 days</option>
+                  <option value="90-180">3–6 months</option>
+                  <option value="180-365">6–12 months</option>
+                  <option value="365+">Over 1 year</option>
+                </select>
+              </div>
+
+              <div>
+                <label style={styles.label}>Assigned to</label>
+                <select
+                  value={assignedFilter}
+                  onChange={(e) => setAssignedFilter(e.target.value)}
+                  style={styles.input}
+                >
+                  <option value="all">Anyone / everyone</option>
+                  {memberships.map((membership) => (
+                    <option key={membership.id} value={membership.id}>
+                      {getEmployeeName(membership)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label style={styles.label}>Last touched</label>
+                <select
+                  value={touchedFilter}
+                  onChange={(e) => setTouchedFilter(e.target.value)}
+                  style={styles.input}
+                >
+                  <option value="all">Any time</option>
+                  <option value="7">Within 7 days</option>
+                  <option value="30">Within 30 days</option>
+                  <option value="90">Within 90 days</option>
+                  <option value="365">Within 1 year</option>
+                </select>
+              </div>
+            </div>
+
+            {hasActiveFilters && (
+              <div style={styles.filterActions}>
+                <span style={styles.filterNote}>Filters are active</span>
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  style={styles.clearButton}
+                >
+                  Clear filters
+                </button>
+              </div>
+            )}
 
             {loading ? (
               <p style={styles.panelSubtitle}>Loading buildings...</p>
             ) : filteredBuildings.length === 0 ? (
               <div style={styles.empty}>
                 <div style={styles.emptyIcon}>▦</div>
-                <h3>{search ? "No matching buildings" : "No buildings yet"}</h3>
+                <h3>
+                  {buildings.length === 0
+                    ? "No buildings yet"
+                    : "No matching buildings"}
+                </h3>
                 <p>
-                  {search
-                    ? "Try another search term."
-                    : "Add your first building to start creating your company property directory."}
+                  {buildings.length === 0
+                    ? "Add your first building to start creating your company property directory."
+                    : "Try changing your search or filters."}
                 </p>
-                {!search && (
+                {buildings.length === 0 ? (
                   <button
                     style={styles.primaryButton}
                     onClick={() => setShowForm(true)}
                   >
                     + Add your first building
+                  </button>
+                ) : (
+                  <button
+                    style={styles.cancelButton}
+                    onClick={clearFilters}
+                  >
+                    Clear filters
                   </button>
                 )}
               </div>
@@ -487,28 +776,88 @@ export default function BuildingsPage() {
               <div style={styles.buildingList}>
                 {filteredBuildings.map((building) => {
                   const address = building.address ?? {};
+                  const team = getAssignedEmployees(building.id);
+
                   return (
                     <Link
- 		      key={building.id}
-  		      href={`/buildings/${building.id}`}
-  		      style={styles.buildingCard}
-		    >
+                      key={building.id}
+                      href={`/buildings/${building.id}`}
+                      style={styles.buildingCard}
+                    >
                       <div style={styles.buildingIcon}>▦</div>
+
                       <div style={styles.buildingInfo}>
-                        <div style={styles.buildingName}>{building.name}</div>
-                        <div style={styles.buildingRef}>{building.building_ref}</div>
+                        <div style={styles.buildingName}>
+                          {building.name}
+                        </div>
+                        <div style={styles.buildingRef}>
+                          {building.building_ref}
+                        </div>
                         <div style={styles.address}>
-                          {[address.line1, address.city, address.postal_code, address.country]
+                          {[
+                            address.line1,
+                            address.city,
+                            address.postal_code,
+                            address.country,
+                          ]
                             .filter(Boolean)
                             .join(", ") || "No address entered"}
                         </div>
+
+                        <div style={styles.teamSection}>
+                          <span style={styles.teamLabel}>Building Team:</span>
+                          {team.length > 0 ? (
+                            <div style={styles.teamList}>
+                              {team.map((employee) => (
+                                <span
+                                  key={employee.id}
+                                  style={styles.teamMember}
+                                >
+                                  {employee.name}
+                                  <span style={styles.teamRole}>
+                                    {roleLabels[employee.role] ??
+                                      employee.role}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span style={styles.noTeam}>
+                              No team assigned
+                            </span>
+                          )}
+                        </div>
                       </div>
+
                       <div style={styles.roofInfo}>
-                        <div>{building.roof_type || "Roof type not specified"}</div>
+                        <span
+                          style={{
+                            ...styles.statusBadge,
+                            ...(building.status === "active"
+                              ? styles.activeBadge
+                              : building.status === "prospect"
+                                ? styles.prospectBadge
+                                : building.status === "completed"
+                                  ? styles.completedBadge
+                                  : building.status === "closed"
+                                    ? styles.closedBadge
+                                    : styles.holdBadge),
+                          }}
+                        >
+                          {statusLabels[building.status] ??
+                            building.status}
+                        </span>
+                        <div style={styles.roofType}>
+                          {building.roof_type || "Roof type not specified"}
+                        </div>
                         <div style={styles.area}>
                           {building.roof_area_m2 != null
                             ? `${building.roof_area_m2} m²`
                             : "Area not specified"}
+                        </div>
+                        <div style={styles.touched}>
+                          Updated{" "}
+                          {new Date(building.updated_at).toLocaleDateString()}
                         </div>
                       </div>
                     </Link>
@@ -528,69 +877,256 @@ export default function BuildingsPage() {
 }
 
 const styles: Record<string, React.CSSProperties> = {
-  app: { minHeight: "100vh", display: "flex", background: "#f4f6f9", color: "#182b40", fontFamily: "Inter, system-ui, sans-serif" },
-  sidebar: { width: 250, flexShrink: 0, background: "#172b43", color: "#fff", minHeight: "100vh", padding: "25px 16px", display: "flex", flexDirection: "column", boxSizing: "border-box" },
-  brand: { display: "flex", alignItems: "center", gap: 12, padding: "0 9px 35px", color: "white", textDecoration: "none" },
-  brandIcon: { width: 40, height: 40, borderRadius: 10, background: "#23845d", display: "grid", placeItems: "center", fontSize: 22, fontWeight: 800 },
-  brandName: { fontWeight: 800, fontSize: 17, letterSpacing: 1.5 },
-  brandSubtitle: { fontSize: 9, color: "#a9b8c8", letterSpacing: 1.2, marginTop: 3 },
-  navLabel: { fontSize: 10, letterSpacing: 1.5, color: "#91a4b9", padding: "0 12px", marginBottom: 10, fontWeight: 700 },
-  nav: { display: "grid", gap: 5 },
-  navItem: { color: "#d9e3ed", textDecoration: "none", display: "flex", alignItems: "center", gap: 12, padding: "12px 13px", borderRadius: 8, fontSize: 13 },
-  navActive: { background: "#29425e", color: "#fff", fontWeight: 700, textDecoration: "none", display: "flex", alignItems: "center", gap: 12, padding: "12px 13px", borderRadius: 8, fontSize: 13 },
-  navIcon: { width: 19, textAlign: "center", fontSize: 17 },
-  soon: { marginLeft: "auto", fontSize: 9, color: "#9eafc1", border: "1px solid #53687e", padding: "2px 5px", borderRadius: 4 },
-  sidebarBottom: { marginTop: "auto" },
-  profile: { display: "flex", alignItems: "center", gap: 10, borderTop: "1px solid #3a5068", marginTop: 24, padding: "20px 5px 12px" },
-  avatar: { width: 34, height: 34, borderRadius: "50%", background: "#23845d", display: "grid", placeItems: "center", fontWeight: 700 },
-  profileName: { fontSize: 11, fontWeight: 700 },
-  profileRole: { fontSize: 10, color: "#a9b8c8", marginTop: 3, textTransform: "capitalize" },
-  backLink: { color: "#b9c8d7", fontSize: 11, textDecoration: "none", display: "block", padding: "12px 5px" },
+  app: {
+    minHeight: "100vh",
+    display: "flex",
+    background: "#f4f6f9",
+    color: "#182b40",
+    fontFamily: "Inter, system-ui, sans-serif",
+  },
   main: { flex: 1, minWidth: 0 },
-  topbar: { minHeight: 70, padding: "15px 35px", background: "#fff", borderBottom: "1px solid #e3e8ee", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 },
+  topbar: {
+    minHeight: 70,
+    padding: "15px 35px",
+    background: "#fff",
+    borderBottom: "1px solid #e3e8ee",
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 12,
+  },
   breadcrumb: { color: "#8190a0", fontSize: 11 },
   topCompany: { fontSize: 13, fontWeight: 700, marginTop: 4 },
-  status: { fontSize: 11, color: "#18794e", background: "#eaf6ef", padding: "8px 11px", borderRadius: 20, whiteSpace: "nowrap" },
+  status: {
+    fontSize: 11,
+    color: "#18794e",
+    background: "#eaf6ef",
+    padding: "8px 11px",
+    borderRadius: 20,
+    whiteSpace: "nowrap",
+  },
   content: { maxWidth: 1250, margin: "0 auto", padding: "35px 35px 20px" },
-  headingRow: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 15, marginBottom: 27 },
-  eyebrow: { fontSize: 10, color: "#23845d", fontWeight: 800, letterSpacing: 1.7 },
+  headingRow: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 15,
+    marginBottom: 27,
+  },
+  eyebrow: {
+    fontSize: 10,
+    color: "#23845d",
+    fontWeight: 800,
+    letterSpacing: 1.7,
+  },
   heading: { fontSize: 28, margin: "7px 0", letterSpacing: -0.8 },
   subheading: { fontSize: 13, color: "#788797", margin: 0 },
-  primaryButton: { background: "#176b4d", color: "white", padding: "11px 16px", border: 0, borderRadius: 7, cursor: "pointer", fontWeight: 700, fontSize: 12 },
-  panel: { background: "#fff", border: "1px solid #e3e8ee", borderRadius: 12, padding: 22, marginBottom: 18 },
+  primaryButton: {
+    background: "#176b4d",
+    color: "white",
+    padding: "11px 16px",
+    border: 0,
+    borderRadius: 7,
+    cursor: "pointer",
+    fontWeight: 700,
+    fontSize: 12,
+  },
+  panel: {
+    background: "#fff",
+    border: "1px solid #e3e8ee",
+    borderRadius: 12,
+    padding: 22,
+    marginBottom: 18,
+  },
   panelTitle: { fontSize: 15, fontWeight: 750, margin: 0 },
   panelSubtitle: { fontSize: 11, color: "#8190a0", marginTop: 5 },
-  sectionTitle: { fontSize: 13, margin: "25px 0 14px", paddingBottom: 9, borderBottom: "1px solid #edf0f3" },
-  formGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 15, marginTop: 15 },
+  sectionTitle: {
+    fontSize: 13,
+    margin: "25px 0 14px",
+    paddingBottom: 9,
+    borderBottom: "1px solid #edf0f3",
+  },
+  formGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+    gap: 15,
+    marginTop: 15,
+  },
+  currencyField: { marginTop: 15, maxWidth: 400 },
   fullWidth: { gridColumn: "1 / -1" },
-  label: { display: "block", fontSize: 11, fontWeight: 700, color: "#536477", marginBottom: 6 },
-  input: { width: "100%", boxSizing: "border-box", padding: "11px 12px", border: "1px solid #dce3e9", borderRadius: 7, fontSize: 12, background: "#fff", color: "#182b40" },
-  textarea: { width: "100%", minHeight: 85, boxSizing: "border-box", padding: 12, border: "1px solid #dce3e9", borderRadius: 7, fontSize: 12, fontFamily: "inherit", resize: "vertical", marginTop: 5 },
-  formActions: { display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 22 },
-  cancelButton: { background: "#fff", color: "#536477", padding: "10px 15px", border: "1px solid #dce3e9", borderRadius: 7, cursor: "pointer" },
-  listHeader: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 15, paddingBottom: 18, borderBottom: "1px solid #edf0f3" },
-  search: { width: 240, maxWidth: "45%", padding: "10px 12px", border: "1px solid #dce3e9", borderRadius: 7, fontSize: 12 },
+  label: {
+    display: "block",
+    fontSize: 11,
+    fontWeight: 700,
+    color: "#536477",
+    marginBottom: 6,
+  },
+  input: {
+    width: "100%",
+    boxSizing: "border-box",
+    padding: "11px 12px",
+    border: "1px solid #dce3e9",
+    borderRadius: 7,
+    fontSize: 12,
+    background: "#fff",
+    color: "#182b40",
+  },
+  textarea: {
+    width: "100%",
+    minHeight: 85,
+    boxSizing: "border-box",
+    padding: 12,
+    border: "1px solid #dce3e9",
+    borderRadius: 7,
+    fontSize: 12,
+    fontFamily: "inherit",
+    resize: "vertical",
+    marginTop: 5,
+  },
+  formActions: {
+    display: "flex",
+    justifyContent: "flex-end",
+    gap: 10,
+    marginTop: 22,
+  },
+  cancelButton: {
+    background: "#fff",
+    color: "#536477",
+    padding: "10px 15px",
+    border: "1px solid #dce3e9",
+    borderRadius: 7,
+    cursor: "pointer",
+  },
+  listHeader: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 15,
+    paddingBottom: 18,
+    borderBottom: "1px solid #edf0f3",
+  },
+  search: {
+    width: 280,
+    maxWidth: "45%",
+    padding: "10px 12px",
+    border: "1px solid #dce3e9",
+    borderRadius: 7,
+    fontSize: 12,
+  },
+  filterGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+    gap: 14,
+    padding: "18px 0",
+    borderBottom: "1px solid #edf0f3",
+  },
+  filterActions: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    padding: "12px 0",
+  },
+  filterNote: { fontSize: 10, color: "#8190a0" },
+  clearButton: {
+    background: "transparent",
+    border: 0,
+    color: "#176b4d",
+    cursor: "pointer",
+    fontSize: 11,
+    fontWeight: 700,
+  },
   buildingList: { display: "grid" },
   buildingCard: {
-  display: "flex",
-  alignItems: "center",
-  gap: 14,
-  padding: "17px 12px",
-  borderBottom: "1px solid #edf0f3",
-  textDecoration: "none",
-  color: "inherit",
-  cursor: "pointer",
-},
-  buildingIcon: { width: 42, height: 42, flexShrink: 0, borderRadius: 9, background: "#eaf5ef", color: "#23845d", display: "grid", placeItems: "center", fontSize: 21 },
+    display: "flex",
+    alignItems: "center",
+    gap: 14,
+    padding: "17px 12px",
+    borderBottom: "1px solid #edf0f3",
+    textDecoration: "none",
+    color: "inherit",
+    cursor: "pointer",
+  },
+  buildingIcon: {
+    width: 42,
+    height: 42,
+    flexShrink: 0,
+    borderRadius: 9,
+    background: "#eaf5ef",
+    color: "#23845d",
+    display: "grid",
+    placeItems: "center",
+    fontSize: 21,
+  },
   buildingInfo: { flex: 1, minWidth: 0 },
   buildingName: { fontSize: 13, fontWeight: 700 },
   buildingRef: { fontSize: 10, color: "#23845d", marginTop: 3 },
   address: { fontSize: 11, color: "#8190a0", marginTop: 5 },
-  roofInfo: { textAlign: "right", fontSize: 11, color: "#536477" },
+  teamSection: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 10,
+  },
+  teamLabel: { fontSize: 10, fontWeight: 700, color: "#536477" },
+  teamList: { display: "flex", flexWrap: "wrap", gap: 6 },
+  teamMember: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 5,
+    background: "#f0f5f2",
+    borderRadius: 5,
+    padding: "4px 7px",
+    fontSize: 10,
+    color: "#176b4d",
+  },
+  teamRole: { color: "#8190a0", fontSize: 9 },
+  noTeam: { fontSize: 10, color: "#9aa6b2" },
+  roofInfo: {
+    textAlign: "right",
+    fontSize: 11,
+    color: "#536477",
+    minWidth: 140,
+  },
+  statusBadge: {
+    display: "inline-block",
+    padding: "5px 9px",
+    borderRadius: 20,
+    fontSize: 10,
+    fontWeight: 700,
+    marginBottom: 7,
+  },
+  activeBadge: { background: "#eaf6ef", color: "#18794e" },
+  prospectBadge: { background: "#eaf2ff", color: "#245ea8" },
+  completedBadge: { background: "#e8f4f3", color: "#16756e" },
+  closedBadge: { background: "#f0f1f3", color: "#647080" },
+  holdBadge: { background: "#fff4e5", color: "#a15c00" },
+  roofType: { color: "#536477" },
   area: { color: "#8190a0", marginTop: 5 },
+  touched: { color: "#9aa6b2", marginTop: 6, fontSize: 10 },
   empty: { textAlign: "center", padding: "35px 10px", color: "#536477" },
   emptyIcon: { fontSize: 30, color: "#23845d" },
-  error: { background: "#fff0ef", color: "#b42318", padding: 13, borderRadius: 8, marginBottom: 18, fontSize: 12 },
-  success: { background: "#eaf6ef", color: "#18794e", padding: 13, borderRadius: 8, marginBottom: 18, fontSize: 12 },
-  footer: { textAlign: "center", color: "#9aa6b2", fontSize: 9, letterSpacing: 1, padding: "20px 0" },
+  error: {
+    background: "#fff0ef",
+    color: "#b42318",
+    padding: 13,
+    borderRadius: 8,
+    marginBottom: 18,
+    fontSize: 12,
+  },
+  success: {
+    background: "#eaf6ef",
+    color: "#18794e",
+    padding: 13,
+    borderRadius: 8,
+    marginBottom: 18,
+    fontSize: 12,
+  },
+  footer: {
+    textAlign: "center",
+    color: "#9aa6b2",
+    fontSize: 9,
+    letterSpacing: 1,
+    padding: "20px 0",
+  },
 };
