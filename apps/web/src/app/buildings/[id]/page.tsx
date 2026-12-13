@@ -12,6 +12,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { createClient } from "../../../lib/supabase";
 import Sidebar from "../../../components/Sidebar";
+import BuildingGeofenceEditor from "../../../components/BuildingGeofenceEditor";
 
 type Membership = {
   company_id: string;
@@ -679,7 +680,12 @@ export default function BuildingProfilePage() {
                   </div>
                 )}
               </section>
-
+{/* JOB SITE GEOFENCE */}
+<BuildingGeofenceEditor
+  companyId={building.company_id}
+  buildingId={building.id}
+  role={role}
+/>
               {/* BUILDING HISTORY */}
               <section style={styles.panel}>
                 <div style={styles.panelHeading}>

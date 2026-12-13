@@ -132,6 +132,9 @@ export default function TimeClockPage() {
   const [assignments, setAssignments] = useState<JobAssignment[]>([]);
   const [selectedJobId, setSelectedJobId] = useState("");
   const [activeSession, setActiveSession] = useState<WorkSession | null>(null);
+  const [managerSessions, setManagerSessions] = useState<any[]>([]);
+const [overrideReasons, setOverrideReasons] = useState<Record<string, string>>({});
+const [overridingSessionId, setOverridingSessionId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [clockingIn, setClockingIn] = useState(false);
@@ -189,7 +192,7 @@ export default function TimeClockPage() {
     setLoading(true);
     setError("");
 
-    const [jobResult, assignmentResult, sessionResult] =
+    const [jobResult, assignmentResult, sessionResult, managerSessionResult] =
       await Promise.all([
         supabase
           .from("jobs")
@@ -204,7 +207,7 @@ export default function TimeClockPage() {
           .select("job_id,user_id")
           .eq("company_id", companyId),
 
-        supabase
+             supabase
           .from("work_sessions")
           .select(
             "id,company_id,building_id,job_id,membership_id,started_at,ended_at,start_latitude,start_longitude"
@@ -213,6 +216,14 @@ export default function TimeClockPage() {
           .eq("membership_id", activeMembership.id)
           .is("ended_at", null)
           .maybeSingle(),
+                  supabase
+          .from("work_sessions")
+          .select(
+            "id,company_id,building_id,job_id,membership_id,started_at,ended_at,start_latitude,start_longitude"
+          )
+          .eq("company_id", companyId)
+          .is("ended_at", null)
+          .order("started_at", { ascending: true }),
       ]);
 
     if (jobResult.error) {
@@ -243,9 +254,20 @@ export default function TimeClockPage() {
         (sessionResult.data ?? null) as WorkSession | null
       );
     }
-
+    if (isManager) {
+      if (managerSessionResult.error) {
+        setError(
+          `Could not load company work sessions: ${managerSessionResult.error.message}`
+        );
+        setManagerSessions([]);
+      } else {
+        setManagerSessions(managerSessionResult.data ?? []);
+      }
+    } else {
+      setManagerSessions([]);
+    }
     setLoading(false);
-  }, [companyId, activeMembership, supabase]);
+  }, [companyId, activeMembership, supabase, isManager]);
 
   useEffect(() => {
     async function loadMemberships() {
@@ -410,9 +432,19 @@ export default function TimeClockPage() {
           start_latitude: coordinates.latitude,
           start_longitude: coordinates.longitude,
         })
-        .select(
-          "id,company_id,building_id,job_id,membership_id,started_at,ended_at,start_latitude,start_longitude"
-        )
+       .select(`
+  id,
+  company_id,
+  building_id,
+  job_id,
+  membership_id,
+  started_at,
+  ended_at,
+  start_latitude,
+  start_longitude,
+  company_memberships(profiles(full_name)),
+  jobs(job_number,title,buildings(building_ref,name))
+`)
         .single();
 
       if (insertError) {
@@ -440,75 +472,133 @@ export default function TimeClockPage() {
     }
   }
 
-  async function clockOut() {
-    if (!activeSession || !activeMembership) return;
 
-    setClockingOut(true);
-    setError("");
-    setMessage("");
+async function clockOut() {
+  if (!activeSession || !activeMembership) return;
 
-    let finalCoordinates: Coordinates | null = null;
-    let gpsWarning = "";
+  setClockingOut(true);
+  setError("");
+  setMessage("");
 
-    try {
-      try {
-        finalCoordinates = await getLocation();
-      } catch (gpsError) {
-        gpsWarning =
-          gpsError instanceof Error
-            ? gpsError.message
-            : "Final GPS location could not be obtained.";
-      }
+  try {
+    // Obtain a fresh GPS reading.
+    const finalCoordinates = await getLocation();
 
-      const { data, error: updateError } = await supabase
-        .from("work_sessions")
-        .update({
-          ended_at: new Date().toISOString(),
-          end_latitude: finalCoordinates?.latitude ?? null,
-          end_longitude: finalCoordinates?.longitude ?? null,
-        })
-        .eq("id", activeSession.id)
-        .eq("membership_id", activeMembership.id)
-        .is("ended_at", null)
-        .select("id");
-
-      if (updateError) {
-        throw new Error(updateError.message);
-      }
-
-      if (!data || data.length === 0) {
-        throw new Error(
-          "The work session could not be updated. Please refresh and check its status."
-        );
-      }
-
-      setActiveSession(null);
-      setTrackingStatus("Not tracking");
-
-      if (gpsWarning) {
-        setMessage(
-          `You have successfully clocked out. However, final GPS coordinates were not saved: ${gpsWarning}`
-        );
-      } else {
-        setMessage(
-          `You have successfully clocked out. Final GPS accuracy: ${Math.round(
-            finalCoordinates!.accuracy
-          )} metres.`
-        );
-      }
-
-      await loadWorkspace();
-    } catch (caught) {
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "Could not clock out. Please try again."
+    // Require GPS accuracy of 50 metres or better.
+    if (finalCoordinates.accuracy > 50) {
+      throw new Error(
+        `Your GPS accuracy is ${Math.round(
+          finalCoordinates.accuracy
+        )} metres. You need accuracy of 50 metres or better to clock out. Please wait for a better GPS signal and try again.`
       );
-    } finally {
-      setClockingOut(false);
     }
+
+    // Supabase independently verifies the geofence.
+    const { data, error: updateError } = await supabase
+      .from("work_sessions")
+      .update({
+        ended_at: new Date().toISOString(),
+        end_latitude: finalCoordinates.latitude,
+        end_longitude: finalCoordinates.longitude,
+        end_accuracy_meters: finalCoordinates.accuracy,
+        clock_out_method: "geofence",
+        clocked_out_by: currentUserId,
+        clock_out_override_reason: null,
+      })
+      .eq("id", activeSession.id)
+      .eq("membership_id", activeMembership.id)
+      .is("ended_at", null)
+      .select("id");
+
+    if (updateError) {
+      throw new Error(updateError.message);
+    }
+
+    if (!data || data.length === 0) {
+      throw new Error(
+        "The work session could not be updated. Please refresh and check its status."
+      );
+    }
+
+    setActiveSession(null);
+    setTrackingStatus("Not tracking");
+
+    setMessage(
+      `Successfully clocked out. Final GPS accuracy: ${Math.round(
+        finalCoordinates.accuracy
+      )} metres.`
+    );
+
+    await loadWorkspace();
+  } catch (caught) {
+    setError(
+      caught instanceof Error
+        ? caught.message
+        : "Could not clock out. Please try again."
+    );
+  } finally {
+    setClockingOut(false);
+  }
+}
+async function managerClockOut(sessionId: string) {
+  const reason = (overrideReasons[sessionId] ?? "").trim();
+
+  if (reason.length < 5) {
+    setError("Please enter a reason of at least 5 characters.");
+    return;
   }
 
+  if (reason.length > 1000) {
+    setError("The override reason cannot exceed 1000 characters.");
+    return;
+  }
+
+  setOverridingSessionId(sessionId);
+  setError("");
+  setMessage("");
+
+  try {
+    const { data, error: updateError } = await supabase
+      .from("work_sessions")
+      .update({
+        ended_at: new Date().toISOString(),
+        clock_out_method: "manager_override",
+        clocked_out_by: currentUserId,
+        clock_out_override_reason: reason,
+      })
+      .eq("id", sessionId)
+      .eq("company_id", companyId)
+      .is("ended_at", null)
+      .select("id");
+
+    if (updateError) {
+      throw new Error(updateError.message);
+    }
+
+    if (!data || data.length === 0) {
+      throw new Error(
+        "The work session could not be updated. It may already have ended."
+      );
+    }
+
+    setOverrideReasons((current) => ({
+      ...current,
+      [sessionId]: "",
+    }));
+
+    setMessage("The employee has been clocked out successfully.");
+
+    await loadWorkspace();
+  } catch (caught) {
+    setError(
+      caught instanceof Error
+        ? caught.message
+        : "Could not remotely clock out the employee."
+    );
+  } finally {
+    setOverridingSessionId(null);
+  }
+}
   return (
     <div style={styles.app}>
       <Sidebar />
@@ -717,7 +807,121 @@ export default function TimeClockPage() {
               </button>
             </section>
           )}
+          {isManager && (
+            <section style={styles.panel}>
+              <div style={styles.clockInHeader}>
+                <div>
+                  <h2 style={styles.panelTitle}>Company Active Sessions</h2>
+                  <p style={styles.panelSubtitle}>
+                    View and remotely clock out employees currently working.
+                  </p>
+                </div>
 
+                <div style={styles.notClockedBadge}>
+                  {managerSessions.length} active
+                </div>
+              </div>
+
+              {managerSessions.length === 0 ? (
+                <div style={styles.empty}>
+                  No employees are currently clocked in.
+                </div>
+              ) : (
+                <div style={{ display: "grid", gap: 14, marginTop: 20 }}>
+                  {managerSessions.map((session) => {
+                    const employeeName =
+                      session.company_memberships?.profiles?.full_name ??
+                      "Unknown employee";
+
+                    const job = session.jobs;
+
+                    return (
+                      <div
+                        key={session.id}
+                        style={{
+                          border: "1px solid #e3e8ee",
+                          borderRadius: 9,
+                          padding: 16,
+                          display: "grid",
+                          gap: 10,
+                        }}
+                      >
+                        <div>
+                          <strong style={{ fontSize: 14 }}>
+                            {employeeName}
+                          </strong>
+
+                          <div style={styles.helpText}>
+                            {job
+                              ? `${job.job_number} — ${job.title}`
+                              : "Job details unavailable"}
+                          </div>
+
+                          <div style={styles.helpText}>
+                            {job?.buildings
+                              ? `${job.buildings.building_ref} — ${job.buildings.name}`
+                              : "Building details unavailable"}
+                          </div>
+
+                          <div style={styles.helpText}>
+                            Clocked in: {formatDateTime(session.started_at)}
+                          </div>
+                        </div>
+
+                        <label style={styles.label}>
+                          Reason for remote clock-out
+                        </label>
+
+                        <textarea
+                          value={overrideReasons[session.id] ?? ""}
+                          onChange={(event) =>
+                            setOverrideReasons((current) => ({
+                              ...current,
+                              [session.id]: event.target.value,
+                            }))
+                          }
+                          placeholder="Enter why this employee is being clocked out remotely..."
+                          maxLength={1000}
+                          rows={3}
+                          style={{
+                            ...styles.input,
+                            resize: "vertical",
+                            fontFamily: "inherit",
+                          }}
+                        />
+<div style={{ fontSize: 11, color: "#b42318" }}>
+  Reason length: {(overrideReasons[session.id] ?? "").trim().length}
+  {" | "}
+  Processing: {String(overridingSessionId === session.id)}
+</div>
+                        <button
+                          type="button"
+                          disabled={
+                            overridingSessionId === session.id ||
+                            (overrideReasons[session.id] ?? "").trim().length < 5
+                          }
+                          onClick={() => managerClockOut(session.id)}
+                          style={{
+                            ...styles.clockOutButton,
+                            marginTop: 0,
+                            opacity:
+                              overridingSessionId === session.id ||
+                              (overrideReasons[session.id] ?? "").trim().length < 5
+                                ? 0.55
+                                : 1,
+                          }}
+                        >
+                          {overridingSessionId === session.id
+                            ? "Clocking out..."
+                            : "Remote Clock Out"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
           <section style={styles.infoPanel}>
             <h3 style={styles.infoTitle}>How location tracking works</h3>
             <ul style={styles.infoList}>
