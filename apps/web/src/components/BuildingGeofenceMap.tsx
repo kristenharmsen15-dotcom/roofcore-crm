@@ -10,7 +10,7 @@ import {
   useMap,
   useMapEvents,
 } from "react-leaflet";
-import L from "leaflet";
+import L, { type LeafletEvent } from "leaflet";
 
 type BuildingGeofenceMapProps = {
   latitude: number | null;
@@ -103,7 +103,7 @@ export default function BuildingGeofenceMap({
               icon={markerIcon}
               draggable
               eventHandlers={{
-                dragend(event) {
+                dragend(event: LeafletEvent) {
                   const marker = event.target;
                   const location = marker.getLatLng();
 
